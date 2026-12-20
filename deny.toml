@@ -1,0 +1,33 @@
+# cargo-deny configuration — https://embarkstudios.github.io/cargo-deny/
+# Run locally with: cargo deny check
+
+[graph]
+# RustMouse only ships for Windows x86_64 (MSVC).
+targets = ["x86_64-pc-windows-msvc"]
+all-features = false
+
+[licenses]
+# Permissive licences only. GPL, LGPL and AGPL are not allowed without an
+# explicit decision by the maintainers (open an issue first).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[advisories]
+yanked = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -1,0 +1,94 @@
+# Ejemplo completo de config.toml para RustMouse.
+# Copia lo que necesites a tu archivo (%APPDATA%\RustMouse\config.toml).
+# Los cambios se recargan solos; si el archivo tiene errores se ignora y
+# sigue funcionando la última configuración válida.
+
+version = 1
+
+[general]
+# Arrancar solo en la bandeja (sin abrir la ventana).
+start_hidden = true
+# Mientras cualquiera de estos procesos esté abierto, RustMouse desinstala
+# por completo sus hooks (UnhookWindowsHookEx) y los reinstala al cerrarse.
+excluded_processes = [
+  "VALORANT-Win64-Shipping.exe",
+  "League of Legends.exe",
+  "LeagueClient.exe",
+  "cs2.exe",
+  "vgc.exe",
+]
+# Cada cuánto se revisan los procesos (500–10000 ms).
+process_poll_ms = 2000
+
+# ---------------------------------------------------------------------------
+# Macros: se definen una vez y se usan por nombre en cualquier perfil.
+# Pasos: { KeyDown = "Tecla" }, { KeyUp = "Tecla" }, { DelayMs = 50 }
+# ---------------------------------------------------------------------------
+[[macros]]
+name = "Firma"
+steps = [
+  { KeyDown = "Shift" }, { KeyDown = "J" }, { KeyUp = "J" }, { KeyUp = "Shift" },
+  { DelayMs = 30 },
+  { KeyDown = "U" }, { KeyUp = "U" },
+  { KeyDown = "A" }, { KeyUp = "A" },
+  { KeyDown = "N" }, { KeyUp = "N" },
+]
+
+[[macros]]
+name = "Clic de teclado"
+steps = [ { KeyDown = "Space" }, { DelayMs = 20 }, { KeyUp = "Space" } ]
+
+# ---------------------------------------------------------------------------
+# Perfil Global: sin `exe`. Siempre debe existir exactamente uno.
+# ---------------------------------------------------------------------------
+[[profiles]]
+name = "Global"
+bindings = [
+  { trigger = "XButton1", action = { type = "KeyCombo", keys = "Alt+Left" } },
+  { trigger = "MButton",  action = { type = "Media", key = "PlayPause" } },
+  { trigger = "F13",      action = { type = "Macro", name = "Firma" } },
+  { trigger = "Ctrl+F14", action = { type = "Macro", name = "Clic de teclado", mode = "HoldToRepeat", repeat_delay_ms = 80 } },
+  { trigger = "F15",      action = { type = "Disabled" } },
+]
+
+# Modo modificador: mientras mantienes XBUTTON2, estas asignaciones
+# sustituyen a las del modo base; lo que no definas aquí se hereda.
+# Si pulsas XBUTTON2 sin usar el modo, hace su clic normal (Adelante).
+[[profiles.modes]]
+name = "Modo Navegación"
+hold = "XButton2"
+bindings = [
+  { trigger = "WheelUp",    action = { type = "KeyCombo", keys = "Ctrl+Shift+Tab" } },
+  { trigger = "WheelDown",  action = { type = "KeyCombo", keys = "Ctrl+Tab" } },
+  { trigger = "WheelLeft",  action = { type = "Media", key = "Previous" } },
+  { trigger = "WheelRight", action = { type = "Media", key = "Next" } },
+  { trigger = "MButton",    action = { type = "KeyCombo", keys = "Ctrl+W" } },
+]
+
+# ---------------------------------------------------------------------------
+# Perfil por aplicación: se activa cuando esa ventana está en primer plano.
+# Hereda del Global todo lo que no defina.
+# ---------------------------------------------------------------------------
+[[profiles]]
+name = "Chrome"
+exe = "chrome.exe"
+bindings = [
+  { trigger = "XButton1", action = { type = "Default" } },
+]
+
+[[profiles.modes]]
+name = "Volumen con Alt"
+hold = "Alt"
+bindings = [
+  { trigger = "WheelUp",   action = { type = "Media", key = "VolumeUp" } },
+  { trigger = "WheelDown", action = { type = "Media", key = "VolumeDown" } },
+]
+
+[[profiles]]
+name = "Spotify"
+exe = "Spotify.exe"
+bindings = [
+  { trigger = "WheelLeft",  action = { type = "Media", key = "Previous" } },
+  { trigger = "WheelRight", action = { type = "Media", key = "Next" } },
+  { trigger = "XButton2",   action = { type = "Macro", name = "Clic de teclado", mode = "Toggle", repeat_delay_ms = 500 } },
+]

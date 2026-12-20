@@ -1,0 +1,48 @@
+[package]
+name = "rustmouse"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+description = "Lightweight mouse and keyboard remapper for Windows with per-app profiles, macros and anti-cheat auto-unhook."
+repository = "https://github.com/JuanBastoD/rustmouse"
+homepage = "https://github.com/JuanBastoD/rustmouse"
+readme = "README.md"
+keywords = ["mouse", "remapper", "macro", "windows", "hotkey"]
+categories = ["gui", "os::windows-apis", "accessibility"]
+authors = ["Juanes <https://github.com/JuanBastoD>"]
+exclude = ["/.github", "/target"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+crossbeam-channel = "0.5"
+
+# Everything that talks to Win32 or draws a window only exists on Windows.
+# This keeps `cargo test` on Linux/macOS hosts limited to the pure logic.
+[target.'cfg(windows)'.dependencies]
+# `default_fonts` is disabled on purpose: the bundled egui fonts are under
+# OFL-1.1 / UFL-1.0, which are not in our allow-list. We load the Windows
+# system UI font at runtime instead (see theme.rs).
+eframe = { version = "0.38", default-features = false, features = ["glow"] }
+tray-icon = { version = "0.28", default-features = false }
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

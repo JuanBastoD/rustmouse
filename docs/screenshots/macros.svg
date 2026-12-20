@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">
+  <rect width="640" height="400" rx="12" fill="#16181D"/>
+  <rect x="0" y="0" width="150" height="400" rx="12" fill="#1A1C22"/>
+  <rect x="172" y="70" width="446" height="130" rx="8" fill="#1F2229" stroke="#2C3039"/>
+  <rect x="172" y="216" width="446" height="130" rx="8" fill="#1F2229" stroke="#2C3039"/>
+  <text x="20" y="40" font-family="Segoe UI, sans-serif" font-size="20" font-weight="bold" fill="#E46C3A">RustMouse</text>
+  <text x="172" y="46" font-family="Segoe UI, sans-serif" font-size="18" fill="#E6E8EB">Macros</text>
+  <text x="395" y="290" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="15" fill="#9AA0AA">Captura próximamente</text>
+</svg>

@@ -1,0 +1,23 @@
+# Build output
+/target/
+**/*.rs.bk
+
+# Binaries and debug symbols
+*.exe
+*.pdb
+*.dll
+*.lib
+
+# A local (portable) config next to the binary or in the repo root.
+# The documented example lives in docs/config.example.toml.
+/config.toml
+*.toml.tmp
+
+# IDEs and OS files
+.vscode/
+.idea/
+*.swp
+*.iml
+.DS_Store
+Thumbs.db
+desktop.ini
