@@ -31,6 +31,8 @@ pub const MAX_BINDINGS_PER_MODE: usize = 128;
 pub const MAX_MACRO_STEPS: usize = 1000;
 pub const MAX_DELAY_MS: u32 = 60_000;
 pub const MIN_REPEAT_DELAY_MS: u32 = 10;
+pub const MAX_TIMED_STEPS: usize = 3;
+pub const CURSOR_SPEEDS: std::ops::RangeInclusive<u8> = 1..=20;
 
 /// Processes that make RustMouse remove its hooks completely.
 pub const DEFAULT_EXCLUDED_PROCESSES: &[&str] = &[
@@ -59,7 +61,49 @@ impl MouseButton {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// A button RustMouse can *press* for you (output side). Left and right are
+/// allowed here, even though they cannot be *triggers*.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ClickButton {
+    Left,
+    Right,
+    Middle,
+    /// "Button 4": the back side button (XBUTTON1).
+    X1,
+    /// "Button 5": the forward side button (XBUTTON2).
+    X2,
+}
+
+impl ClickButton {
+    pub const ALL: [ClickButton; 5] = [
+        ClickButton::Left,
+        ClickButton::Right,
+        ClickButton::Middle,
+        ClickButton::X1,
+        ClickButton::X2,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            ClickButton::Left => "Izquierdo",
+            ClickButton::Right => "Derecho",
+            ClickButton::Middle => "Central",
+            ClickButton::X1 => "Botón 4 (atrás)",
+            ClickButton::X2 => "Botón 5 (adelante)",
+        }
+    }
+}
+
+impl From<MouseButton> for ClickButton {
+    fn from(b: MouseButton) -> Self {
+        match b {
+            MouseButton::Middle => ClickButton::Middle,
+            MouseButton::X1 => ClickButton::X1,
+            MouseButton::X2 => ClickButton::X2,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WheelDir {
     Up,
     Down,
@@ -209,6 +253,52 @@ pub enum MacroMode {
     Toggle,
 }
 
+/// How a key combination follows its trigger.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SendMode {
+    /// Down with the trigger, up with the trigger.
+    #[default]
+    During,
+    /// One tap when the trigger goes down.
+    OnPress,
+    /// One tap when the trigger goes up.
+    OnRelease,
+    /// One tap on each.
+    PressAndRelease,
+    /// Taps repeatedly while the trigger is held.
+    Repeat,
+    /// Taps repeatedly until the trigger is pressed again.
+    StickyRepeat,
+    /// Stays down until the trigger is pressed again.
+    StickyHold,
+}
+
+impl SendMode {
+    pub const ALL: [SendMode; 7] = [
+        SendMode::During,
+        SendMode::OnPress,
+        SendMode::OnRelease,
+        SendMode::PressAndRelease,
+        SendMode::Repeat,
+        SendMode::StickyRepeat,
+        SendMode::StickyHold,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            SendMode::During => "Mientras se mantiene",
+            SendMode::OnPress => "Al pulsar",
+            SendMode::OnRelease => "Al soltar",
+            SendMode::PressAndRelease => "Al pulsar y al soltar",
+            SendMode::Repeat => "Repetir al mantener",
+            SendMode::StickyRepeat => "Repetir hasta volver a pulsar",
+            SendMode::StickyHold => "Fijo hasta volver a pulsar",
+        }
+    }
+    pub fn repeats(self) -> bool {
+        matches!(self, SendMode::Repeat | SendMode::StickyRepeat)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MediaKey {
     PlayPause,
@@ -263,6 +353,9 @@ fn is_false(b: &bool) -> bool {
 fn is_default_repeat(v: &u32) -> bool {
     *v == default_repeat_delay()
 }
+fn is_during(m: &SendMode) -> bool {
+    *m == SendMode::During
+}
 fn is_oneshot(m: &MacroMode) -> bool {
     *m == MacroMode::OneShot
 }
@@ -275,7 +368,17 @@ pub enum Action {
     /// Swallow the input.
     Disabled,
     /// Press a key combination, e.g. `Ctrl+C`.
-    KeyCombo { keys: ComboString },
+    KeyCombo {
+        keys: ComboString,
+        #[serde(default, skip_serializing_if = "is_during")]
+        send: SendMode,
+        /// Pause between repetitions for `Repeat` / `StickyRepeat`.
+        #[serde(
+            default = "default_repeat_delay",
+            skip_serializing_if = "is_default_repeat"
+        )]
+        repeat_delay_ms: u32,
+    },
     /// Run a macro from `[[macros]]` by name.
     Macro {
         name: String,
@@ -292,9 +395,82 @@ pub enum Action {
     },
     /// A multimedia key.
     Media { key: MediaKey },
+    /// Press and release one mouse button.
+    Click { button: ClickButton },
+    /// Press and release one mouse button twice.
+    DoubleClick { button: ClickButton },
+    /// Scroll the wheel one notch in a direction.
+    Wheel { dir: WheelDir },
+    /// Keep a mouse button pressed while the trigger is held (e.g. to drag).
+    HoldButton {
+        button: ClickButton,
+        /// Click-drag lock: one press holds the button, the next lets go.
+        #[serde(default, skip_serializing_if = "is_false")]
+        sticky: bool,
+    },
+    /// Slow the pointer down while the trigger is held.
+    CursorSpeed {
+        /// Windows pointer speed, 1 (slowest) to 20.
+        speed: u8,
+        /// Toggle instead of only while held.
+        #[serde(default, skip_serializing_if = "is_false")]
+        sticky: bool,
+    },
+    /// Each press moves on to the next pointer speed, then back to normal.
+    CycleCursorSpeed,
+    /// Different actions depending on how long the trigger was held.
+    Timed {
+        /// Used when released before the first step. `Default` = the
+        /// trigger's own click or key.
+        click: Box<Action>,
+        /// Ordered by `after_ms`. All but the last run on release; the last
+        /// one starts as soon as its time is reached.
+        steps: Vec<TimedStep>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimedStep {
+    pub after_ms: u32,
+    pub action: Action,
 }
 
 impl Action {
+    /// A key combination held for as long as the trigger is.
+    pub fn combo(keys: KeyCombo) -> Action {
+        Action::KeyCombo {
+            keys: ComboString(keys),
+            send: SendMode::During,
+            repeat_delay_ms: default_repeat_delay(),
+        }
+    }
+
+    /// Calls `f` with the name of every macro this action can run.
+    pub fn for_each_macro(&mut self, f: &mut impl FnMut(&mut String)) {
+        match self {
+            Action::Macro { name, .. } => f(name),
+            Action::Timed { click, steps } => {
+                click.for_each_macro(f);
+                for s in steps {
+                    s.action.for_each_macro(f);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn uses_macro(&self, macro_name: &str) -> bool {
+        match self {
+            Action::Macro { name, .. } => name == macro_name,
+            Action::Timed { click, steps } => {
+                click.uses_macro(macro_name)
+                    || steps.iter().any(|s| s.action.uses_macro(macro_name))
+            }
+            _ => false,
+        }
+    }
+
     pub fn kind_label(&self) -> &'static str {
         match self {
             Action::Default => "Predeterminado",
@@ -302,6 +478,13 @@ impl Action {
             Action::KeyCombo { .. } => "Combinación de teclas",
             Action::Macro { .. } => "Macro",
             Action::Media { .. } => "Multimedia",
+            Action::Click { .. } => "Clic de ratón",
+            Action::DoubleClick { .. } => "Doble clic",
+            Action::Wheel { .. } => "Rueda de desplazamiento",
+            Action::HoldButton { .. } => "Mantener botón pulsado",
+            Action::CursorSpeed { .. } => "Ralentizar el cursor",
+            Action::CycleCursorSpeed => "Alternar velocidad del cursor",
+            Action::Timed { .. } => "Según el tiempo pulsado",
         }
     }
 }
@@ -349,7 +532,8 @@ pub struct ModifierMode {
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub name: String,
-    /// Executable name such as `"chrome.exe"`. `None` = the Global profile.
+    /// Executable name such as `"chrome.exe"`. `None` = a general
+    /// profile: it covers every application while it is the active one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exe: Option<String>,
     /// Bindings of the base mode.
@@ -360,15 +544,15 @@ pub struct Profile {
 }
 
 impl Profile {
-    pub fn global() -> Self {
+    pub fn general(name: &str) -> Self {
         Profile {
-            name: "Global".into(),
+            name: name.into(),
             exe: None,
             bindings: Vec::new(),
             modes: Vec::new(),
         }
     }
-    pub fn is_global(&self) -> bool {
+    pub fn is_general(&self) -> bool {
         self.exe.is_none()
     }
 }
@@ -398,6 +582,9 @@ pub struct General {
     /// How often the process list is checked.
     #[serde(default = "default_poll_ms")]
     pub process_poll_ms: u64,
+    /// Name of the general profile in use. `None` = the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_profile: Option<String>,
 }
 
 impl Default for General {
@@ -406,6 +593,7 @@ impl Default for General {
             start_hidden: true,
             excluded_processes: default_excluded(),
             process_poll_ms: default_poll_ms(),
+            active_profile: None,
         }
     }
 }
@@ -428,30 +616,35 @@ pub struct Config {
 }
 
 impl Default for Config {
-    /// A safe starting point: a Global profile that maps the side buttons to
-    /// browser back/forward and nothing else.
+    /// The starting point for a new config: "Normal", active, leaves the mouse
+    /// alone. In "Trabajo" the upper side button copies (Ctrl+C), the lower
+    /// one pastes (Ctrl+V), and the middle button holds the Alt+Tab switcher
+    /// open while it is pressed.
     fn default() -> Self {
-        let combo = |s: &str| ComboString(s.parse().expect("valid built-in combo"));
-        let mut global = Profile::global();
-        global.bindings = vec![
-            Binding {
-                trigger: Trigger::Mouse(MouseButton::X1),
-                action: Action::KeyCombo {
-                    keys: combo("Alt+Left"),
-                },
-            },
+        let combo = |s: &str| Action::combo(s.parse().expect("valid built-in combo"));
+        let mut work = Profile::general("Trabajo");
+        work.bindings = vec![
             Binding {
                 trigger: Trigger::Mouse(MouseButton::X2),
-                action: Action::KeyCombo {
-                    keys: combo("Alt+Right"),
-                },
+                action: combo("Ctrl+C"),
+            },
+            Binding {
+                trigger: Trigger::Mouse(MouseButton::X1),
+                action: combo("Ctrl+V"),
+            },
+            Binding {
+                trigger: Trigger::Mouse(MouseButton::Middle),
+                action: combo("Alt+Tab"),
             },
         ];
         Config {
             version: CURRENT_VERSION,
-            general: General::default(),
+            general: General {
+                active_profile: Some("Normal".into()),
+                ..General::default()
+            },
             macros: Vec::new(),
-            profiles: vec![global],
+            profiles: vec![Profile::general("Normal"), work],
         }
     }
 }
@@ -514,12 +707,28 @@ fn check_binding_trigger(t: &Trigger, ctx: &str, errs: &mut Vec<String>) {
     }
 }
 
+fn check_repeat_delay(repeats: bool, delay: u32, ctx: &str, errs: &mut Vec<String>) {
+    if repeats && delay < MIN_REPEAT_DELAY_MS {
+        errs.push(format!(
+            "{ctx}: repeat_delay_ms debe ser al menos {MIN_REPEAT_DELAY_MS} ms"
+        ));
+    }
+    if delay > MAX_DELAY_MS {
+        errs.push(format!("{ctx}: repeat_delay_ms supera {MAX_DELAY_MS} ms"));
+    }
+}
+
 fn check_action(a: &Action, macros: &HashSet<&str>, ctx: &str, errs: &mut Vec<String>) {
     match a {
-        Action::KeyCombo { keys } => {
+        Action::KeyCombo {
+            keys,
+            send,
+            repeat_delay_ms,
+        } => {
             if keys.0.key.is_none() && keys.0.mods.is_empty() {
                 errs.push(format!("{ctx}: la combinación está vacía"));
             }
+            check_repeat_delay(send.repeats(), *repeat_delay_ms, ctx, errs);
         }
         Action::Macro {
             name,
@@ -530,16 +739,48 @@ fn check_action(a: &Action, macros: &HashSet<&str>, ctx: &str, errs: &mut Vec<St
             if !macros.contains(name.as_str()) {
                 errs.push(format!("{ctx}: la macro '{name}' no existe"));
             }
-            if *mode != MacroMode::OneShot && *repeat_delay_ms < MIN_REPEAT_DELAY_MS {
-                errs.push(format!(
-                    "{ctx}: repeat_delay_ms debe ser al menos {MIN_REPEAT_DELAY_MS} ms"
-                ));
-            }
-            if *repeat_delay_ms > MAX_DELAY_MS {
-                errs.push(format!("{ctx}: repeat_delay_ms supera {MAX_DELAY_MS} ms"));
+            check_repeat_delay(*mode != MacroMode::OneShot, *repeat_delay_ms, ctx, errs);
+        }
+        Action::CursorSpeed { speed, .. } => {
+            if !CURSOR_SPEEDS.contains(speed) {
+                errs.push(format!("{ctx}: speed debe estar entre 1 y 20"));
             }
         }
-        Action::Default | Action::Disabled | Action::Media { .. } => {}
+        Action::Timed { click, steps } => {
+            if steps.is_empty() || steps.len() > MAX_TIMED_STEPS {
+                errs.push(format!(
+                    "{ctx}: debe haber entre 1 y {MAX_TIMED_STEPS} tiempos"
+                ));
+            }
+            if steps
+                .iter()
+                .any(|s| s.after_ms == 0 || s.after_ms > MAX_DELAY_MS)
+            {
+                errs.push(format!(
+                    "{ctx}: after_ms debe estar entre 1 y {MAX_DELAY_MS} ms"
+                ));
+            }
+            if steps.windows(2).any(|w| w[0].after_ms >= w[1].after_ms) {
+                errs.push(format!("{ctx}: los tiempos deben ir de menor a mayor"));
+            }
+            for a in std::iter::once(&**click).chain(steps.iter().map(|s| &s.action)) {
+                if matches!(a, Action::Timed { .. }) {
+                    errs.push(format!(
+                        "{ctx}: una acción por tiempo no puede contener otra"
+                    ));
+                } else {
+                    check_action(a, macros, ctx, errs);
+                }
+            }
+        }
+        Action::Default
+        | Action::Disabled
+        | Action::Media { .. }
+        | Action::Click { .. }
+        | Action::DoubleClick { .. }
+        | Action::Wheel { .. }
+        | Action::HoldButton { .. }
+        | Action::CycleCursorSpeed => {}
     }
 }
 
@@ -607,11 +848,20 @@ impl Config {
         }
 
         // Profiles
-        let globals = self.profiles.iter().filter(|p| p.is_global()).count();
-        if globals != 1 {
-            errs.push(format!(
-                "debe haber exactamente un perfil Global (sin 'exe'); hay {globals}"
-            ));
+        let mut generals = HashSet::new();
+        for p in self.profiles.iter().filter(|p| p.is_general()) {
+            if !generals.insert(p.name.as_str()) {
+                errs.push(format!("hay dos perfiles generales llamados '{}'", p.name));
+            }
+        }
+        if generals.is_empty() {
+            errs.push("debe haber al menos un perfil general (sin 'exe')".into());
+        } else if let Some(a) = &g.active_profile {
+            if !generals.contains(a.as_str()) {
+                errs.push(format!(
+                    "general.active_profile: no hay ningún perfil general llamado '{a}'"
+                ));
+            }
         }
         if self.profiles.len() > MAX_PROFILES {
             errs.push(format!("más de {MAX_PROFILES} perfiles"));
@@ -703,8 +953,21 @@ impl Config {
         )
     }
 
-    pub fn global_profile_index(&self) -> Option<usize> {
-        self.profiles.iter().position(Profile::is_global)
+    /// Names of the general profiles, in order.
+    pub fn general_profiles(&self) -> impl Iterator<Item = &str> {
+        self.profiles
+            .iter()
+            .filter(|p| p.is_general())
+            .map(|p| p.name.as_str())
+    }
+
+    /// The general profile in use.
+    pub fn active_profile_index(&self) -> Option<usize> {
+        let active = self.general.active_profile.as_deref();
+        self.profiles
+            .iter()
+            .position(|p| p.is_general() && active == Some(p.name.as_str()))
+            .or_else(|| self.profiles.iter().position(Profile::is_general))
     }
 
     pub fn find_macro(&self, name: &str) -> Option<&MacroDef> {
@@ -1026,6 +1289,96 @@ bindings = [ { trigger = "F13", action = { type = "Macro", name = "Vacía", mode
         ] {
             assert!(joined.contains(needle), "missing '{needle}' in:\n{joined}");
         }
+    }
+
+    #[test]
+    fn default_is_normal_with_a_work_profile() {
+        let cfg = Config::default();
+        assert_eq!(cfg.active_profile_index(), Some(0));
+        assert_eq!(cfg.profiles[0].name, "Normal");
+        assert!(cfg.profiles[0].bindings.is_empty());
+        assert_eq!(cfg.profiles[1].name, "Trabajo");
+        let got: Vec<_> = cfg.profiles[1]
+            .bindings
+            .iter()
+            .map(|b| (b.trigger.to_string(), b.action.clone()))
+            .collect();
+        let combo = |s: &str| Action::combo(s.parse().unwrap());
+        assert_eq!(
+            got,
+            vec![
+                ("XButton2".to_string(), combo("Ctrl+C")),
+                ("XButton1".to_string(), combo("Ctrl+V")),
+                ("MButton".to_string(), combo("Alt+Tab")),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_action_type_roundtrips() {
+        let text = r#"
+[[macros]]
+name = "M"
+steps = [ { KeyDown = "A" }, { KeyUp = "A" } ]
+[[profiles]]
+name = "Global"
+bindings = [
+  { trigger = "F13", action = { type = "Click", button = "Left" } },
+  { trigger = "F14", action = { type = "DoubleClick", button = "X1" } },
+  { trigger = "F15", action = { type = "Wheel", dir = "Left" } },
+  { trigger = "F16", action = { type = "HoldButton", button = "Left", sticky = true } },
+  { trigger = "F17", action = { type = "CursorSpeed", speed = 3 } },
+  { trigger = "F18", action = { type = "CycleCursorSpeed" } },
+  { trigger = "F19", action = { type = "KeyCombo", keys = "Ctrl+A", send = "StickyRepeat", repeat_delay_ms = 50 } },
+  { trigger = "MButton", action = { type = "Timed", click = { type = "Default" }, steps = [
+      { after_ms = 500, action = { type = "KeyCombo", keys = "Ctrl+C" } },
+      { after_ms = 1000, action = { type = "Macro", name = "M" } },
+  ] } },
+]
+"#;
+        let mut cfg = Config::from_toml_str(text).unwrap();
+        assert_eq!(cfg, Config::from_toml_str(&cfg.to_toml_string()).unwrap());
+
+        let timed = &mut cfg.profiles[0].bindings[7].action;
+        assert!(timed.uses_macro("M"));
+        timed.for_each_macro(&mut |n| *n = "Otra".into());
+        assert!(!timed.uses_macro("M") && timed.uses_macro("Otra"));
+        assert!(cfg.validate().is_err(), "nested macros are validated too");
+    }
+
+    #[test]
+    fn detects_bad_timed_and_speed() {
+        let e = errors_of(
+            r#"
+[[profiles]]
+name = "Global"
+bindings = [
+  { trigger = "F13", action = { type = "CursorSpeed", speed = 0 } },
+  { trigger = "F14", action = { type = "Timed", click = { type = "Default" }, steps = [] } },
+  { trigger = "F15", action = { type = "Timed", click = { type = "Default" }, steps = [
+      { after_ms = 500, action = { type = "Disabled" } },
+      { after_ms = 500, action = { type = "Timed", click = { type = "Default" }, steps = [] } },
+  ] } },
+  { trigger = "F16", action = { type = "KeyCombo", keys = "A", send = "Repeat", repeat_delay_ms = 1 } },
+]
+"#,
+        );
+        assert_eq!(e.len(), 5, "{e:?}");
+    }
+
+    #[test]
+    fn general_profiles_need_unique_names_and_a_valid_active_one() {
+        let two = |active: &str, second: &str| {
+            Config::from_toml_str(&format!(
+                "[general]\nactive_profile = '{active}'\n[[profiles]]\nname = 'A'\n[[profiles]]\nname = '{second}'\n"
+            ))
+        };
+        assert_eq!(two("B", "B").unwrap().active_profile_index(), Some(1));
+        assert!(two("C", "B").is_err());
+        assert!(two("A", "A").is_err());
+        // Files from before `active_profile` existed keep working.
+        let old = Config::from_toml_str("[[profiles]]\nname = 'Global'\n").unwrap();
+        assert_eq!(old.active_profile_index(), Some(0));
     }
 
     #[test]

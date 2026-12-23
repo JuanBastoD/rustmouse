@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use crossbeam_channel::Sender;
 
-use crate::config::Config;
+use crate::config::{Config, Trigger};
 use crate::process_monitor::HookStatus;
 
 /// Everything background threads tell the UI / tray.
@@ -41,7 +41,16 @@ use crate::process_monitor::HookStatus;
 pub enum UiEvent {
     Status(HookStatus),
     Captured(Result<String, String>),
-    Recorded { vk: u8, down: bool, time_ms: u32 },
+    Recorded {
+        vk: u8,
+        down: bool,
+        time_ms: u32,
+    },
+    /// A trigger was used while the settings window is open.
+    Seen {
+        trigger: Trigger,
+        down: bool,
+    },
     ConfigReloaded(Config),
     ConfigRejected(String),
     Error(String),
@@ -140,6 +149,17 @@ mod app {
                 .store(cfg.general.process_poll_ms, Ordering::Relaxed);
             self.hooks.reload(Arc::new(Ruleset::compile(cfg)));
             true
+        }
+
+        /// Switches to another general profile and remembers it. Starts from
+        /// the file, not from memory, so that a broken file being edited by
+        /// hand is never overwritten.
+        pub fn activate(&self, name: &str) -> Result<Config, String> {
+            let mut cfg = config::load(&self.path).map_err(|e| e.to_string())?;
+            cfg.general.active_profile = Some(name.to_string());
+            config::save_atomic(&self.path, &cfg).map_err(|e| e.to_string())?;
+            self.apply(&cfg);
+            Ok(cfg)
         }
 
         pub fn current(&self) -> Config {
@@ -250,7 +270,7 @@ mod app {
         let (tray_tx, tray_rx) = crossbeam_channel::unbounded::<TrayMsg>();
         let wake_tray = wake.clone();
         Tray::forward_events(tray_tx, move || wake_tray());
-        let mut tray = Tray::new(&hooks.status())?;
+        let mut tray = Tray::new(&hooks.status(), &cfg)?;
 
         let mut startup_messages = Vec::new();
         if let Some(e) = &loaded.error {
@@ -298,6 +318,13 @@ mod app {
                 match tray.command_for(&m) {
                     Some(TrayCommand::Open) => open_gui = true,
                     Some(TrayCommand::TogglePause) => hooks.toggle_pause(),
+                    Some(TrayCommand::Activate(name)) => {
+                        if let Err(e) = runtime.activate(&name) {
+                            startup_messages.push(format!("No se pudo cambiar de perfil: {e}"));
+                            open_gui = true;
+                        }
+                        tray.set_profiles(&runtime.current());
+                    }
                     Some(TrayCommand::Quit) => quit = true,
                     None => {}
                 }
@@ -308,6 +335,7 @@ mod app {
                         tray.set_status(&s);
                         status = s;
                     }
+                    UiEvent::ConfigReloaded(c) => tray.set_profiles(&c),
                     UiEvent::Error(e) | UiEvent::ConfigRejected(e) => startup_messages.push(e),
                     _ => {}
                 }

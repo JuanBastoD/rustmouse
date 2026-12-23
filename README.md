@@ -25,12 +25,13 @@ Aun así:
 
 ## Características
 
-* **Perfiles intuitivos:** un perfil **Global** y perfiles por `.exe`. Con **Capturar ventana** haces clic en cualquier ventana y se crea su perfil. Los perfiles de aplicación heredan del Global lo que no definan.
+* **Perfiles intuitivos:** perfiles **generales** para todas las aplicaciones (de fábrica, *Normal*, que no cambia nada, y *Trabajo*, con copiar, pegar y Alt+Tab en el ratón), de los que uno está activo, y perfiles por `.exe`. Se cambia de uno a otro desde la bandeja o la ventana. Con **Capturar ventana** haces clic en cualquier ventana y se crea su perfil. Los perfiles de aplicación heredan del general activo lo que no definan.
 * **Modos modificadores con nombre** (en vez de las confusas "capas" de XMBC): por ejemplo, *Modo Navegación* mientras mantienes `XBUTTON2` o `Alt`. Si pulsas el botón del modo sin usarlo, hace su clic normal.
 * **Disparadores:** `MBUTTON`, `XBUTTON1`, `XBUTTON2`, rueda vertical y horizontal (compatible con ruedas de alta resolución), y teclas o combinaciones de teclado, incluidas `F13`–`F24`.
-* **Acciones:** `Default`, `Disabled`, `KeyCombo` (p. ej. `Ctrl+Shift+T`), `Macro` (`OneShot`, `HoldToRepeat`, `Toggle`) y `Media` (reproducir/pausar, pistas, volumen).
+* **Acciones:** `Default`, `Disabled`, `KeyCombo` (p. ej. `Ctrl+Shift+T`), `Macro` (`OneShot`, `HoldToRepeat`, `Toggle`), `Media` (reproducir/pausar, pistas, volumen), clics de ratón (izquierdo, derecho, central, botones 4 y 5), doble clic, rueda, mantener un botón pulsado (también fijo), velocidad del cursor y acciones distintas según el tiempo de pulsación.
+* **Identificar botones:** con la ventana de configuración abierta, pulsa un botón y se ilumina su fila. Mientras esa ventana está en primer plano, las asignaciones no se ejecutan.
 * **Grabador de macros** (`KeyDown`, `KeyUp`, `DelayMs`) con editor visual y opción para ignorar las pausas.
-* **Bandeja del sistema:** *Abrir configuración*, *Pausar / Reanudar hooks* y *Salir*. El icono cambia de color según el estado: naranja = Activo, gris = Pausado, azul = Suspendido por juego.
+* **Bandeja del sistema:** *Abrir configuración*, *Perfil*, *Pausar / Reanudar hooks* y *Salir*. El icono cambia de color según el estado: naranja = Activo, gris = Pausado, azul = Suspendido por juego.
 * **Ligero:** al cerrar la ventana se destruye el contexto gráfico de `eframe` y se recorta la memoria de trabajo; en segundo plano solo quedan el motor de hooks y la bandeja (objetivo: < 10 MB de RAM).
 * **Seguro por diseño:**
   * los botones izquierdo y derecho **nunca** se pueden reasignar, así que nunca te quedas sin ratón;
@@ -121,7 +122,7 @@ bindings = [ { trigger = "MButton", action = { type = "Media", key = "PlayPause"
 
 ### Referencia
 
-**Perfiles** (`[[profiles]]`): `name`, `exe` (sin `exe` = Global; debe haber exactamente uno), `bindings` (modo base) y `[[profiles.modes]]`.
+**Perfiles** (`[[profiles]]`): `name`, `exe` (sin `exe` = perfil general; debe haber al menos uno, y `general.active_profile` dice cuál se usa; si falta, el primero), `bindings` (modo base) y `[[profiles.modes]]`.
 
 **Modos** (`[[profiles.modes]]`): `name`, `hold` (lo que hay que mantener: `"XButton1"`, `"XButton2"`, `"MButton"`, `"Alt"`, `"Ctrl+Shift"`, `"F13"`…) y `bindings`. Lo que un modo no define se hereda del modo base.
 
@@ -141,9 +142,16 @@ No se aceptan `LButton`/`RButton`, `Ctrl+Alt+Esc`, `Ctrl+Alt+Delete` ni modifica
 |---|---|---|
 | `Default` | — | deja pasar la entrada original |
 | `Disabled` | — | bloquea la entrada |
-| `KeyCombo` | `keys` | `{ type = "KeyCombo", keys = "Ctrl+Shift+T" }` |
+| `KeyCombo` | `keys`, `send` (`During`·`OnPress`·`OnRelease`·`PressAndRelease`·`Repeat`·`StickyRepeat`·`StickyHold`), `repeat_delay_ms` (≥ 10) | `{ type = "KeyCombo", keys = "Ctrl+Shift+T" }` |
 | `Macro` | `name`, `mode` (`OneShot`·`HoldToRepeat`·`Toggle`), `ignore_delays`, `repeat_delay_ms` (≥ 10) | `{ type = "Macro", name = "Hola", mode = "Toggle" }` |
 | `Media` | `key`: `PlayPause`, `Next`, `Previous`, `Stop`, `VolumeUp`, `VolumeDown`, `Mute` | `{ type = "Media", key = "Mute" }` |
+| `Click` | `button`: `Left`, `Right`, `Middle`, `X1` (botón 4), `X2` (botón 5) | `{ type = "Click", button = "Right" }` |
+| `DoubleClick` | `button`: igual que `Click` | `{ type = "DoubleClick", button = "Left" }` |
+| `Wheel` | `dir`: `Up`, `Down`, `Left`, `Right` (una muesca por pulsación) | `{ type = "Wheel", dir = "Down" }` |
+| `HoldButton` | `button`: igual que `Click`; el botón queda pulsado mientras mantienes el disparador, o hasta volver a pulsarlo con `sticky = true` | `{ type = "HoldButton", button = "Left" }` |
+| `CursorSpeed` | `speed` (1–20), `sticky`; cambia la velocidad del cursor mientras mantienes el disparador | `{ type = "CursorSpeed", speed = 3 }` |
+| `CycleCursorSpeed` | —; cada pulsación pasa a la siguiente velocidad y al final vuelve a la tuya | `{ type = "CycleCursorSpeed" }` |
+| `Timed` | `click` (pulsación corta; `Default` = la función normal del botón) y `steps` (de 1 a 3, cada uno con `after_ms` y `action`) | `{ type = "Timed", click = { type = "Default" }, steps = [ { after_ms = 500, action = { type = "KeyCombo", keys = "Ctrl+C" } } ] }` |
 
 **Nombres de teclas:** `A`–`Z`, `0`–`9`, `F1`–`F24`, `Esc`, `Enter`, `Tab`, `Space`, `Backspace`, `Delete`, `Insert`, `Home`, `End`, `PageUp`, `PageDown`, `Left`, `Right`, `Up`, `Down`, `PrintScreen`, `Pause`, `CapsLock`, `NumLock`, `ScrollLock`, `Num0`–`Num9`, `NumAdd`, `NumSubtract`, `NumMultiply`, `NumDivide`, `NumDecimal`, `Apps`, `Minus`, `Equals`, `Comma`, `Period`, `Slash`, `Semicolon`, `Quote`, `Backtick`, `LBracket`, `RBracket`, `Backslash`, `LShift`/`RShift`, `LCtrl`/`RCtrl`, `LAlt`/`RAlt`, `Win`/`RWin`, teclas de navegador y multimedia, o cualquier código virtual en hexadecimal (`0x7C`). Modificadores en combinaciones: `Ctrl`, `Shift`, `Alt`, `Win`.
 

@@ -39,7 +39,7 @@ pub struct CompiledMode {
     pub bindings: Vec<CompiledBinding>,
 }
 
-/// A profile with the Global profile already merged in underneath it, so the
+/// A profile with the active general profile already merged in underneath it, so the
 /// hot path only ever looks at one profile.
 #[derive(Debug, Clone)]
 pub struct CompiledProfile {
@@ -59,7 +59,7 @@ fn compile_bindings(bindings: &[Binding], cfg: &Config) -> Vec<CompiledBinding> 
         .iter()
         .map(|b| CompiledBinding {
             trigger: b.trigger,
-            action: Arc::new(RuntimeAction::compile(&b.action, cfg)),
+            action: Arc::new(RuntimeAction::compile(&b.action, b.trigger, cfg)),
         })
         .collect()
 }
@@ -82,12 +82,12 @@ fn compile_profile(p: &Profile, cfg: &Config) -> CompiledProfile {
 impl Ruleset {
     /// `cfg` must be validated.
     pub fn compile(cfg: &Config) -> Ruleset {
-        let global_idx = cfg.global_profile_index().unwrap_or(0);
+        let global_idx = cfg.active_profile_index().unwrap_or(0);
         let global = cfg
             .profiles
             .get(global_idx)
             .map(|p| compile_profile(p, cfg))
-            .unwrap_or_else(|| compile_profile(&Profile::global(), cfg));
+            .unwrap_or_else(|| compile_profile(&Profile::general(""), cfg));
 
         let mut profiles = Vec::with_capacity(cfg.profiles.len());
         for (i, p) in cfg.profiles.iter().enumerate() {
@@ -197,6 +197,10 @@ pub struct RuleEngine {
     pub capture_armed: bool,
     /// The macro recorder wants raw key events.
     pub recording: bool,
+    /// The settings window is open and wants to know which trigger is used.
+    pub watching: bool,
+    /// The foreground window belongs to RustMouse.
+    pub own_window: bool,
 }
 
 impl RuleEngine {
@@ -214,7 +218,15 @@ impl RuleEngine {
             wheel_acc: [0; 4],
             capture_armed: false,
             recording: false,
+            watching: false,
+            own_window: false,
         }
+    }
+
+    /// With the settings window in front, triggers only light up their row:
+    /// running them could paste into a field or switch to another window.
+    fn identifying(&self) -> bool {
+        self.watching && self.own_window
     }
 
     pub fn set_rules(&mut self, rules: Arc<Ruleset>, exe: Option<&str>) {
@@ -325,6 +337,7 @@ impl RuleEngine {
         let pending = match **action {
             RuntimeAction::Default => Pending::Pass,
             RuntimeAction::Disabled => Pending::Swallow,
+            _ if self.identifying() => Pending::Swallow,
             _ => {
                 emit(WorkerCmd::Press {
                     id,
@@ -387,6 +400,12 @@ impl RuleEngine {
                 if let Some(p) = self.pending_button[b.index()] {
                     return Self::verdict(p);
                 }
+                if self.watching {
+                    emit(WorkerCmd::Seen {
+                        trigger: Trigger::Mouse(b),
+                        down: true,
+                    });
+                }
                 let p = if self.is_mode_button(b) {
                     self.mode_button_held[b.index()] = true;
                     self.mode_button_used[b.index()] = false;
@@ -398,11 +417,27 @@ impl RuleEngine {
                 Self::verdict(p)
             }
             InputEvent::ButtonUp(b) => {
+                if self.watching {
+                    emit(WorkerCmd::Seen {
+                        trigger: Trigger::Mouse(b),
+                        down: false,
+                    });
+                }
                 let p = self.pending_button[b.index()].take();
                 self.finish_up(p, Some(b), emit)
             }
             InputEvent::Wheel { dir, delta } => {
                 let t = Trigger::Wheel(dir);
+                if self.watching {
+                    emit(WorkerCmd::Seen {
+                        trigger: t,
+                        down: true,
+                    });
+                }
+                if self.identifying() {
+                    // The wheel must still scroll the settings window.
+                    return Verdict::Pass;
+                }
                 let Some((id, action)) = self.lookup(t) else {
                     return Verdict::Pass;
                 };
@@ -455,6 +490,13 @@ impl RuleEngine {
                     mods: self.mods.mods(),
                     key: Some(crate::keys::Key(vk)),
                 };
+                if self.identifying() {
+                    // Keys are only reported while typed into our own window.
+                    emit(WorkerCmd::Seen {
+                        trigger: Trigger::Key(combo),
+                        down: true,
+                    });
+                }
                 let p = self.trigger_down(Trigger::Key(combo), emit);
                 self.pending_key[vk as usize] = Some(p);
                 Self::verdict(p)
@@ -515,6 +557,7 @@ mod win {
     const WM_RM_GAME: u32 = WM_APP + 3;
     const WM_RM_CAPTURE: u32 = WM_APP + 4;
     const WM_RM_RECORD: u32 = WM_APP + 5;
+    const WM_RM_WATCH: u32 = WM_APP + 6;
     const PANIC_HOTKEY_ID: i32 = 0x524D;
 
     /// State shared between the controller (any thread) and the hook thread.
@@ -590,6 +633,10 @@ mod win {
         pub fn set_recording(&self, on: bool) {
             self.post(WM_RM_RECORD, on as usize);
         }
+        /// Report every trigger used, for the settings window.
+        pub fn set_watching(&self, on: bool) {
+            self.post(WM_RM_WATCH, on as usize);
+        }
         pub fn status(&self) -> HookStatus {
             self.shared.status.lock().unwrap().clone()
         }
@@ -602,19 +649,16 @@ mod win {
         CTX.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
     }
 
-    fn exe_for_hwnd(hwnd: HWND) -> Option<String> {
-        let mut pid = 0u32;
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        crate::process_monitor::exe_name_for_pid(pid)
-    }
-
     fn update_foreground(ctx: &mut HookCtx, hwnd: HWND) {
         let raw = hwnd.0 as isize;
         if raw == ctx.last_fg {
             return;
         }
         ctx.last_fg = raw;
-        ctx.fg_exe = exe_for_hwnd(hwnd);
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        ctx.fg_exe = crate::process_monitor::exe_name_for_pid(pid);
+        ctx.engine.own_window = pid == std::process::id();
         ctx.engine.set_foreground(ctx.fg_exe.as_deref());
     }
 
@@ -913,6 +957,9 @@ mod win {
                 }
                 WM_RM_RECORD => {
                     with_ctx(|ctx| ctx.engine.recording = msg.wParam.0 != 0);
+                }
+                WM_RM_WATCH => {
+                    with_ctx(|ctx| ctx.engine.watching = msg.wParam.0 != 0);
                 }
                 _ => {}
             }
@@ -1234,6 +1281,75 @@ bindings = [ { trigger = "WheelDown", action = { type = "Media", key = "VolumeDo
 
         e.set_foreground(Some("notepad.exe"));
         assert_eq!(e.profile_exe(), None);
+    }
+
+    #[test]
+    fn only_the_active_general_profile_applies() {
+        let mut cfg = Config::default();
+        let x2 = InputEvent::ButtonDown(MouseButton::X2);
+        let mut e = RuleEngine::new(Arc::new(Ruleset::compile(&cfg)));
+        assert_eq!(run(&mut e, x2), (Verdict::Pass, vec![]));
+
+        cfg.general.active_profile = Some("Trabajo".into());
+        cfg.profiles.push(Profile {
+            exe: Some("chrome.exe".into()),
+            ..Profile::general("Chrome")
+        });
+        for exe in [None, Some("chrome.exe"), Some("otra.exe")] {
+            let mut e = RuleEngine::new(Arc::new(Ruleset::compile(&cfg)));
+            e.set_foreground(exe);
+            let (v, cmds) = run(&mut e, x2);
+            assert_eq!(v, Verdict::Swallow, "{exe:?}");
+            assert!(matches!(&cmds[..], [WorkerCmd::Press { .. }]), "{exe:?}");
+        }
+    }
+
+    #[test]
+    fn settings_window_identifies_triggers() {
+        let mut e = engine();
+        e.watching = true;
+        let seen = |trigger, down| WorkerCmd::Seen { trigger, down };
+        let x1 = Trigger::Mouse(MouseButton::X1);
+
+        // Another app in front: reported, and the action still runs.
+        let (_, cmds) = run(&mut e, InputEvent::ButtonDown(MouseButton::X1));
+        assert_eq!(cmds[0], seen(x1, true));
+        assert!(matches!(cmds[1], WorkerCmd::Press { .. }));
+        // The window comes to the front before the release: still released.
+        e.own_window = true;
+        let (_, cmds) = run(&mut e, InputEvent::ButtonUp(MouseButton::X1));
+        assert_eq!(cmds[0], seen(x1, false));
+        assert!(matches!(cmds[1], WorkerCmd::Release { .. }));
+
+        // Our window in front: only reported.
+        assert_eq!(
+            run(&mut e, InputEvent::ButtonDown(MouseButton::X1)),
+            (Verdict::Swallow, vec![seen(x1, true)])
+        );
+        assert_eq!(
+            run(&mut e, InputEvent::ButtonUp(MouseButton::X1)),
+            (Verdict::Swallow, vec![seen(x1, false)])
+        );
+        let wheel = InputEvent::Wheel {
+            dir: WheelDir::Up,
+            delta: 120,
+        };
+        let up = Trigger::Wheel(WheelDir::Up);
+        assert_eq!(run(&mut e, wheel), (Verdict::Pass, vec![seen(up, true)]));
+        let (v, cmds) = run(
+            &mut e,
+            InputEvent::KeyDown {
+                vk: vk::F13,
+                time: 0,
+            },
+        );
+        assert_eq!(v, Verdict::Swallow);
+        assert_eq!(cmds, vec![seen("F13".parse().unwrap(), true)]);
+
+        // Window closed: nothing is reported.
+        e.watching = false;
+        let (_, cmds) = run(&mut e, InputEvent::ButtonDown(MouseButton::X2));
+        assert!(cmds.is_empty());
     }
 
     #[test]

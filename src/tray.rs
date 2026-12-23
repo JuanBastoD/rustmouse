@@ -1,5 +1,5 @@
 //! System tray icon (`tray-icon`): status, "Abrir configuración",
-//! "Pausar / Reanudar hooks" and "Salir".
+//! "Perfil" (switch the general profile), "Pausar / Reanudar hooks" and "Salir".
 //!
 //! The icon is drawn in code (no image files) and its colour follows the
 //! engine status: orange = Activo, grey = Pausado, blue = Suspendido por juego.
@@ -9,15 +9,20 @@
 //! through a channel and wakes the main thread.
 
 use crossbeam_channel::Sender;
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{
+    CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
+};
 use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use crate::config::Config;
 use crate::process_monitor::HookStatus;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrayCommand {
     Open,
     TogglePause,
+    /// Switch to this general profile.
+    Activate(String),
     Quit,
 }
 
@@ -35,7 +40,11 @@ pub struct Tray {
     open_id: MenuId,
     pause_id: MenuId,
     quit_id: MenuId,
-    last: Option<HookStatus>,
+    profile_menu: Submenu,
+    /// Menu entry and name of each general profile.
+    profiles: Vec<(CheckMenuItem, String)>,
+    active: String,
+    last: HookStatus,
 }
 
 fn status_color(s: &HookStatus) -> [u8; 3] {
@@ -83,8 +92,8 @@ fn make_icon(s: &HookStatus) -> Option<Icon> {
     Icon::from_rgba(icon_rgba(status_color(s)), 32, 32).ok()
 }
 
-fn tooltip(s: &HookStatus) -> String {
-    format!("RustMouse — {}", s.label())
+fn tooltip(s: &HookStatus, profile: &str) -> String {
+    format!("RustMouse — {} — {profile}", s.label())
 }
 
 fn pause_label(s: &HookStatus) -> &'static str {
@@ -96,38 +105,43 @@ fn pause_label(s: &HookStatus) -> &'static str {
 }
 
 impl Tray {
-    pub fn new(status: &HookStatus) -> Result<Tray, String> {
+    pub fn new(status: &HookStatus, cfg: &Config) -> Result<Tray, String> {
         let status_item = MenuItem::new(format!("Estado: {}", status.label()), false, None);
         let open = MenuItem::new("Abrir configuración", true, None);
         let pause_item = MenuItem::new(pause_label(status), true, None);
         let quit = MenuItem::new("Salir", true, None);
+        let profile_menu = Submenu::new("Perfil", true);
         let menu = Menu::new();
         menu.append_items(&[
             &status_item,
             &PredefinedMenuItem::separator(),
             &open,
+            &profile_menu,
             &pause_item,
             &PredefinedMenuItem::separator(),
             &quit,
         ])
         .map_err(|e| e.to_string())?;
 
-        let mut builder = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
-            .with_tooltip(tooltip(status));
+        let mut builder = TrayIconBuilder::new().with_menu(Box::new(menu));
         if let Some(icon) = make_icon(status) {
             builder = builder.with_icon(icon);
         }
         let icon = builder.build().map_err(|e| e.to_string())?;
-        Ok(Tray {
+        let mut tray = Tray {
             icon,
             open_id: open.id().clone(),
             pause_id: pause_item.id().clone(),
             quit_id: quit.id().clone(),
             status_item,
             pause_item,
-            last: Some(status.clone()),
-        })
+            profile_menu,
+            profiles: Vec::new(),
+            active: String::new(),
+            last: status.clone(),
+        };
+        tray.set_profiles(cfg);
+        Ok(tray)
     }
 
     /// Route tray-icon's callbacks into `tx` and wake the main thread.
@@ -155,17 +169,43 @@ impl Tray {
             TrayMsg::Menu(id) if *id == self.open_id => Some(TrayCommand::Open),
             TrayMsg::Menu(id) if *id == self.pause_id => Some(TrayCommand::TogglePause),
             TrayMsg::Menu(id) if *id == self.quit_id => Some(TrayCommand::Quit),
-            TrayMsg::Menu(_) => None,
+            TrayMsg::Menu(id) => self
+                .profiles
+                .iter()
+                .find(|(item, _)| item.id() == id)
+                .map(|(_, name)| TrayCommand::Activate(name.clone())),
         }
     }
 
+    /// Lists the general profiles and ticks the active one. Also needed
+    /// after any click there: Windows toggles the tick on its own.
+    pub fn set_profiles(&mut self, cfg: &Config) {
+        for (item, _) in self.profiles.drain(..) {
+            let _ = self.profile_menu.remove(&item);
+        }
+        self.active = cfg
+            .active_profile_index()
+            .map(|i| cfg.profiles[i].name.clone())
+            .unwrap_or_default();
+        for name in cfg.general_profiles() {
+            // "&" marks a keyboard shortcut in menus.
+            let text = name.replace('&', "&&");
+            let item = CheckMenuItem::new(text, true, name == self.active, None);
+            let _ = self.profile_menu.append(&item);
+            self.profiles.push((item, name.to_string()));
+        }
+        let _ = self
+            .icon
+            .set_tooltip(Some(tooltip(&self.last, &self.active)));
+    }
+
     pub fn set_status(&mut self, s: &HookStatus) {
-        if self.last.as_ref() == Some(s) {
+        if self.last == *s {
             return;
         }
-        self.last = Some(s.clone());
+        self.last = s.clone();
         let _ = self.icon.set_icon(make_icon(s));
-        let _ = self.icon.set_tooltip(Some(tooltip(s)));
+        let _ = self.icon.set_tooltip(Some(tooltip(s, &self.active)));
         self.status_item.set_text(format!("Estado: {}", s.label()));
         self.pause_item.set_text(pause_label(s));
     }

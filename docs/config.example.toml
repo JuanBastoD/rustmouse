@@ -39,7 +39,8 @@ name = "Clic de teclado"
 steps = [ { KeyDown = "Space" }, { DelayMs = 20 }, { KeyUp = "Space" } ]
 
 # ---------------------------------------------------------------------------
-# Perfil Global: sin `exe`. Siempre debe existir exactamente uno.
+# Perfil general: sin `exe`. Debe existir al menos uno; si hay varios, se usa el
+# que diga `active_profile` en [general] (o el primero, si no se indica).
 # ---------------------------------------------------------------------------
 [[profiles]]
 name = "Global"
@@ -67,7 +68,7 @@ bindings = [
 
 # ---------------------------------------------------------------------------
 # Perfil por aplicación: se activa cuando esa ventana está en primer plano.
-# Hereda del Global todo lo que no defina.
+# Hereda del perfil general activo todo lo que no defina.
 # ---------------------------------------------------------------------------
 [[profiles]]
 name = "Chrome"
